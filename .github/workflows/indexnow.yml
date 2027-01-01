@@ -1,0 +1,67 @@
+name: Notify IndexNow
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*.html'
+      - '.github/workflows/indexnow.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Submit changed public pages
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+          INDEXNOW_KEY: f5209aaf75f67f5988ee0ef097fc9736
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, time, urllib.request, urllib.error
+          from urllib.parse import quote
+          host = "zacconealessio.github.io"
+          base = "https://" + host + "/"
+          key = os.environ["INDEXNOW_KEY"]
+          before = os.environ.get("BEFORE")
+          initial = ["index.html", "publications.html", "nonaffine-elasticity.html", "paper-jamming-tutorial-2026.html"]
+          if os.environ["EVENT"] == "workflow_dispatch":
+              files = initial
+          elif before and before.strip("0"):
+              files = subprocess.check_output(["git", "diff", "--name-only", before, "HEAD"], text=True).splitlines()
+              if ".github/workflows/indexnow.yml" in files:
+                  files += initial
+          else:
+              files = initial
+          urls = sorted({base if p == "index.html" else base + quote(p) for p in files if p.endswith(".html") and "/" not in p})
+          if not urls:
+              print("No public HTML URLs changed.")
+              raise SystemExit(0)
+          location = base + key + ".txt"
+          for attempt in range(12):
+              try:
+                  with urllib.request.urlopen(location, timeout=15) as result:
+                      if result.read().decode().strip() == key:
+                          break
+              except (OSError, ValueError):
+                  pass
+              time.sleep(15)
+          else:
+              raise SystemExit("IndexNow verification file is not publicly available.")
+          body = json.dumps({"host": host, "key": key, "keyLocation": location, "urlList": urls}).encode()
+          request = urllib.request.Request("https://api.indexnow.org/indexnow", data=body, headers={"Content-Type": "application/json; charset=utf-8"}, method="POST")
+          try:
+              with urllib.request.urlopen(request, timeout=30) as result:
+                  print("IndexNow HTTP", result.status, "for", len(urls), "changed URLs")
+                  if result.status not in (200, 202):
+                      raise SystemExit(1)
+          except urllib.error.HTTPError as error:
+              print("IndexNow HTTP", error.code)
+              raise SystemExit(1)
+          PY
